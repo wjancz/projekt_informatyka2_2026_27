@@ -1,17 +1,55 @@
 #include "Game.h"
 
-const std::array<sf::Color, 4> Stone::m_colorLUT = {
+const std::array<sf::Color, 4> Stone::colorLUT = {
     sf::Color::Transparent,
     sf::Color::Red,
     sf::Color::Yellow,
     sf::Color::Blue
 };
 
+const std::array<sf::IntRect, 4> Stone::rectLUT = {
+    sf::IntRect({0, 0}, {0, 0}),
+    sf::IntRect({16, 8}, {16, 8}),
+    sf::IntRect({0, 24}, {16, 8}),
+    sf::IntRect({0, 16}, {16, 8})
+};
+
 Game::Game()
     : paletka(400.f, 540.f, 100.f, 20.f, 8.f),
-      pilka(400.f, 350.f, 4.f, 3.f, 8.f)
+      pilka(400.f, 350.f, 5.5f, 4.5f, 7.f)
 {
-    const int ILOSC_KOLUMN = 6;
+    if (teksturaPaletki.loadFromFile("paletka.png")) {
+        paletka.ustawTeksture(teksturaPaletki);
+    } else {
+        std::cerr << "Nie udalo sie wczytac pliku paletka.png\n";
+    }
+
+    czyTeksturaBlokow = teksturaBlokow.loadFromFile("tekstury.png");
+    if (!czyTeksturaBlokow) {
+        std::cerr << "Nie udalo sie wczytac pliku tekstury.png\n";
+    }
+
+    reset();
+}
+
+void Game::ustawTeksture() {
+    if (!czyTeksturaBlokow) return;
+    for (auto& blok : bloki) {
+        blok.ustawTeksture(teksturaBlokow);
+    }
+}
+
+void Game::reset() {
+    koniecGry = false;
+    wygrana = false;
+    wynik = 0;
+    czasPrzeladowania = 0.f;
+    paletka.setPosition({400.f, 540.f});
+    pilka.reset({400.f, 350.f}, {5.5f, 4.5f});
+    pociski.clear();
+    bloki.clear();
+
+    const int ILOSC_KOLUMN = 8;
     const int ILOSC_WIERSZY = 7;
     const float ROZMIAR_BLOKU_Y = 25.f;
     const float ROZMIAR_BLOKU_X = (WIDTH - (ILOSC_KOLUMN - 1) * 2.f) / ILOSC_KOLUMN;
@@ -28,6 +66,8 @@ Game::Game()
                                sf::Vector2f(ROZMIAR_BLOKU_X, ROZMIAR_BLOKU_Y), L);
         }
     }
+
+    ustawTeksture();
 }
 
 void Game::update(sf::Time dt) {
@@ -39,16 +79,27 @@ void Game::update(sf::Time dt) {
     }
     paletka.clampToBounds(WIDTH);
 
-    pilka.move();
-    pilka.collideWalls(WIDTH, HEIGHT);
-    if (pilka.collidePaddle(paletka)) {
-        std::cout << "HIT PADDLE\n";
+    czasPrzeladowania -= dt.asSeconds();
+    if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::Space) && czasPrzeladowania <= 0.f) {
+        float przesuniecieX = paletka.getSzerokosc() / 3.f;
+        float startY = paletka.getY() - paletka.getWysokosc() / 2.f - 8.f;
+
+        pociski.emplace_back(paletka.getX() - przesuniecieX, startY, -8.f, 4.f);
+        pociski.emplace_back(paletka.getX() + przesuniecieX, startY, -8.f, 4.f);
+
+        czasPrzeladowania = 0.4f;
     }
 
-    for (auto& stone : bloki) {
-        if (stone.isDestroyed()) continue;
-        if (const auto intersection = stone.getGlobalBounds().findIntersection(pilka.getBounds())) {
-            stone.trafienie();
+    pilka.move();
+    pilka.collideWalls(WIDTH, HEIGHT);
+    pilka.collidePaddle(paletka);
+
+    for (auto& blok : bloki) {
+        if (blok.isDestroyed()) continue;
+        std::optional<sf::FloatRect> intersection = blok.getGlobalBounds().findIntersection(pilka.getBounds());
+        if (intersection.has_value()) {
+            blok.trafienie();
+            wynik += 10;
             if (intersection->size.x < intersection->size.y) {
                 pilka.bounceX();
             } else {
@@ -58,32 +109,56 @@ void Game::update(sf::Time dt) {
         }
     }
 
+    for (auto& pocisk : pociski) {
+        if (pocisk.isDestroyed()) continue;
+        pocisk.move();
+
+        for (auto& blok : bloki) {
+            if (blok.isDestroyed()) continue;
+            if (blok.getGlobalBounds().findIntersection(pocisk.getBounds())) {
+                blok.trafienie();
+                pocisk.trafienie();
+                wynik += 5;
+                break;
+            }
+        }
+    }
+
+    pociski.erase(
+        std::remove_if(pociski.begin(), pociski.end(),
+            [](const Pocisk& p) {
+                return p.isDestroyed() || (p.getY() + p.getRozmiar() / 2.f < 0.f);
+            }),
+        pociski.end()
+    );
+
     bloki.erase(
-        std::remove_if(bloki.begin(), bloki.end(), [](const Stone& s) { return s.isDestroyed(); }),
+        std::remove_if(bloki.begin(), bloki.end(),
+            [](const Stone& s) { return s.isDestroyed(); }),
         bloki.end()
     );
 
     if (bloki.empty()) {
-        std::cout << "WYGRANA! KONIEC GRY\n";
+        wygrana = true;
         koniecGry = true;
+        std::cout << "WYGRANA! WYNIK: " << wynik << "\n";
+        return;
     }
 
     if (pilka.getY() - pilka.getRadius() > HEIGHT) {
-        std::cout << "MISS! KONIEC GRY\n";
+        wygrana = false;
         koniecGry = true;
-    }
-
-    if (++klatka >= 10) {
-        std::cout << "x=" << pilka.getX() << " y=" << pilka.getY()
-                  << " vx=" << pilka.getVx() << " vy=" << pilka.getVy() << std::endl;
-        klatka = 0;
+        std::cout << "MISS! WYNIK: " << wynik << "\n";
     }
 }
 
 void Game::render(sf::RenderTarget& target) {
     paletka.draw(target);
     pilka.draw(target);
-    for (auto& stone : bloki) {
-        stone.draw(target);
+    for (const auto& pocisk : pociski) {
+        pocisk.draw(target);
+    }
+    for (const auto& blok : bloki) {
+        blok.draw(target);
     }
 }
